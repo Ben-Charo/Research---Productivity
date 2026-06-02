@@ -1,0 +1,393 @@
+---
+title: "Productivity_Maps"
+author: "Ben Charo"
+date: "2026-04-10"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+Read in Libraries
+```{r}
+library(tidyverse)
+library(tidygeocoder)
+library(sf)
+library(readxl)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(rnaturalearthhires)
+library(scales)
+library(ggspatial)
+```
+
+Load World/Country
+```{r}
+# Load world map
+world <- ne_states(country= c("Philippines", "Indonesia"), returnclass = "sf")
+ph_regions <- ne_states(country = "Philippines", returnclass = "sf")
+in_regions <- ne_states(country = "Indonesia", returnclass = "sf")
+```
+
+Philippines Map (Site Scale)
+```{r}
+ph_site_map <- ggplot() +
+  geom_sf(data = world, fill = "grey80", color = "white", linewidth = 0.3) +
+  geom_sf(data = ph_regions, fill = "#b2b2b2", color = "#9b9b9b", linewidth = 0.3) + 
+  
+  scale_x_continuous(
+    breaks = seq(115, 130, by = .5), # Where the ticks go
+    labels = label_number(suffix = "°E") # Adds the degree and East suffix
+  ) +
+  # 3. Control the Y-axis (Latitude)
+  scale_y_continuous(
+    breaks = seq(5, 20, by = .5),
+    labels = label_number(suffix = "°N")
+  ) +
+  
+  geom_point(data = prod_by_transect1, 
+             aes(x = Long, y = Lat), 
+             color = "red", size = 2, alpha = 0.8) +  
+ 
+   coord_sf(xlim = c(124, 126), ylim = c(10,11.5), expand = FALSE) +
+  theme_bw() +  theme(panel.background = element_rect(fill = "white"),
+    panel.border = element_rect(color = "black", fill = NA), 
+    axis.title = element_blank()
+  ) + annotation_north_arrow(
+    location = "tr", 
+    height = unit(1, "cm"),
+    width = unit(.75, "cm"),
+    style = north_arrow_orienteering(
+      fill = c("black", "white"),
+      line_col = "black",
+      text_family = "sans",
+      text_size = 8
+    )
+  ) +
+annotation_scale()
+ph_site_map
+```
+
+
+Philippines Map (Inset of Region)
+```{r}
+ph_country_map <- ggplot() +
+  geom_sf(data = world, fill = "grey80", color = "white", linewidth = 0.3) +
+  geom_sf(data = ph_regions, fill = "#b2b2b2", color = "#9b9b9b", linewidth = 0.3) + 
+  
+  scale_x_continuous(
+    breaks = seq(115, 130, by = 5), # Where the ticks go
+    labels = label_number(suffix = "°E") # Adds the degree and East suffix
+  ) +
+  # 3. Control the Y-axis (Latitude)
+  scale_y_continuous(
+    breaks = seq(5, 20, by = 5),
+    labels = label_number(suffix = "°N")
+  ) +
+  
+  geom_point(data = prod_by_transect1, 
+             aes(x = Long, y = Lat), 
+             color = "red", size = 2, alpha = 0.8) +  
+ 
+   coord_sf(xlim = c(115, 127), ylim = c(5,20), expand = FALSE) +
+  theme_bw() +  theme(panel.background = element_rect(fill = "white"),
+    panel.border = element_rect(color = "black", fill = NA), 
+    axis.title = element_blank()
+  ) + annotation_north_arrow(
+    location = "tr", 
+    height = unit(1, "cm"),
+    width = unit(.75, "cm"),
+    style = north_arrow_orienteering(
+      fill = c("black", "white"),
+      line_col = "black",
+      text_family = "sans",
+      text_size = 8
+    )
+  ) +
+annotation_scale()
+ph_country_map
+```
+
+Indonesia Country Map
+```{r}
+in_country_map <- ggplot() +
+  geom_sf(data = world, fill = "grey80", color = "white", linewidth = 0.3) +
+  geom_sf(data = ph_regions, fill = "#b2b2b2", color = "#9b9b9b", linewidth = 0.3) + 
+  
+  scale_x_continuous(
+    breaks = seq(90, 140, by = 10), # Where the ticks go
+    labels = label_number(suffix = "°E") # Adds the degree and East suffix
+  ) +
+  # 3. Control the Y-axis (Latitude)
+  scale_y_continuous(
+    breaks = seq(-11.5, 8.5, by = 10),
+    labels = label_number(suffix = "°N")
+  ) +
+  
+  geom_point(data = prod_by_transect1, 
+             aes(x = Long, y = Lat), 
+             color = "red", size = 2, alpha = 0.8) +  
+ 
+   coord_sf(xlim = c(95,140), ylim = c(8.5,-11.5), expand = FALSE) +
+  theme_bw() +  theme(panel.background = element_rect(fill = "white"),
+    panel.border = element_rect(color = "black", fill = NA), 
+    axis.title = element_blank()
+  ) + annotation_north_arrow(
+    location = "tr", 
+    height = unit(1, "cm"),
+    width = unit(.75, "cm"),
+    style = north_arrow_orienteering(
+      fill = c("black", "white"),
+      line_col = "black",
+      text_family = "sans",
+      text_size = 8
+    )
+  ) +
+annotation_scale()
+in_country_map
+```
+Indonesia - SE Sulawesi
+```{r}
+in_sula <- ggplot() +
+  geom_sf(data = world, fill = "grey80", color = "white", linewidth = 0.3) +
+  geom_sf(data = ph_regions, fill = "#b2b2b2", color = "#9b9b9b", linewidth = 0.3) + 
+  
+  scale_x_continuous(
+    breaks = seq(90, 140, by = 10), # Where the ticks go
+    labels = label_number(suffix = "°E") # Adds the degree and East suffix
+  ) +
+  # 3. Control the Y-axis (Latitude)
+  scale_y_continuous(
+    breaks = seq(-11.5, 8.5, by = 10),
+    labels = label_number(suffix = "°N")
+  ) +
+  
+  geom_point(data = prod_by_transect1, 
+             aes(x = Long, y = Lat), 
+             color = "red", size = 2, alpha = 0.8) +  
+ 
+   coord_sf(xlim = c(121,124), ylim = c(-4,-6), expand = FALSE) +
+  theme_bw() +  theme(panel.background = element_rect(fill = "white"),
+    panel.border = element_rect(color = "black", fill = NA), 
+    axis.title = element_blank()
+  ) + annotation_north_arrow(
+    location = "tr", 
+    height = unit(1, "cm"),
+    width = unit(.75, "cm"),
+    style = north_arrow_orienteering(
+      fill = c("black", "white"),
+      line_col = "black",
+      text_family = "sans",
+      text_size = 8
+    )
+  ) +
+annotation_scale()
+in_sula
+```
+Ambon Sites
+```{r}
+in_amb <- ggplot() +
+  geom_sf(data = world, fill = "grey80", color = "white", linewidth = 0.3) +
+  geom_sf(data = ph_regions, fill = "#b2b2b2", color = "#9b9b9b", linewidth = 0.3) + 
+  
+  scale_x_continuous(
+    breaks = seq(90, 140, by = 10), # Where the ticks go
+    labels = label_number(suffix = "°E") # Adds the degree and East suffix
+  ) +
+  # 3. Control the Y-axis (Latitude)
+  scale_y_continuous(
+    breaks = seq(-11.5, 8.5, by = 10),
+    labels = label_number(suffix = "°N")
+  ) +
+  
+  geom_point(data = prod_by_transect1, 
+             aes(x = Long, y = Lat), 
+             color = "red", size = 2, alpha = 0.8) +  
+ 
+   coord_sf(xlim = c(127.5,129.5), ylim = c(-2.5,-4.5), expand = FALSE) +
+  theme_bw() +  theme(panel.background = element_rect(fill = "white"),
+    panel.border = element_rect(color = "black", fill = NA), 
+    axis.title = element_blank()
+  ) + annotation_north_arrow(
+    location = "tr", 
+    height = unit(1, "cm"),
+    width = unit(.75, "cm"),
+    style = north_arrow_orienteering(
+      fill = c("black", "white"),
+      line_col = "black",
+      text_family = "sans",
+      text_size = 8
+    )
+  ) +
+annotation_scale()
+in_amb
+```
+Productivity by Site: Philippines 
+```{r}
+ph_site_prod <- ggplot() +
+  geom_sf(data = world, fill = "grey80", color = "white", linewidth = 0.3) +
+  geom_sf(data = ph_regions, fill = "#b2b2b2", color = "#9b9b9b", linewidth = 0.3) + 
+  
+  scale_x_continuous(
+    breaks = seq(115, 130, by = .5), # Where the ticks go
+    labels = label_number(suffix = "°E") # Adds the degree and East suffix
+  ) +
+  # 3. Control the Y-axis (Latitude)
+  scale_y_continuous(
+    breaks = seq(5, 20, by = .5),
+    labels = label_number(suffix = "°N")
+  ) +
+  
+  geom_point(data = prod_by_site1, 
+             aes(x = Long, y = Lat, color = prod_by_site1$SiteProd), 
+                 size = 2, alpha = 0.8) +
+  
+  scale_color_gradient(low = "blue", high = "red", 
+                       name = "Productivity") + 
+  
+
+   coord_sf(xlim = c(124, 126), ylim = c(10,11.5), expand = FALSE) +
+  theme_bw() +  theme(panel.background = element_rect(fill = "white"),
+    panel.border = element_rect(color = "black", fill = NA), 
+    axis.title = element_blank()
+  ) + annotation_north_arrow(
+    location = "tr", 
+    height = unit(1, "cm"),
+    width = unit(.75, "cm"),
+    style = north_arrow_orienteering(
+      fill = c("black", "white"),
+      line_col = "black",
+      text_family = "sans",
+      text_size = 8
+    )
+  ) +
+annotation_scale()
+ph_site_prod
+```
+Ambon Prod
+```{r}
+in_amb_prod <- ggplot() +
+  geom_sf(data = world, fill = "grey80", color = "white", linewidth = 0.3) +
+  geom_sf(data = ph_regions, fill = "#b2b2b2", color = "#9b9b9b", linewidth = 0.3) + 
+  
+  scale_x_continuous(
+    breaks = seq(90, 140, by = 10), # Where the ticks go
+    labels = label_number(suffix = "°E") # Adds the degree and East suffix
+  ) +
+  # 3. Control the Y-axis (Latitude)
+  scale_y_continuous(
+    breaks = seq(-11.5, 8.5, by = 10),
+    labels = label_number(suffix = "°N")
+  ) +
+  
+  geom_point(data = prod_by_site1, 
+             aes(x = Long, y = Lat, color = prod_by_site1$SiteProd), 
+                 size = 2, alpha = 0.8) +
+  
+  scale_color_gradient(low = "blue", high = "red", 
+                       name = "Productivity") +   
+ 
+   coord_sf(xlim = c(127.5,129.5), ylim = c(-2.5,-4.5), expand = FALSE) +
+  theme_bw() +  theme(panel.background = element_rect(fill = "white"),
+    panel.border = element_rect(color = "black", fill = NA), 
+    axis.title = element_blank()
+  ) + annotation_north_arrow(
+    location = "tr", 
+    height = unit(1, "cm"),
+    width = unit(.75, "cm"),
+    style = north_arrow_orienteering(
+      fill = c("black", "white"),
+      line_col = "black",
+      text_family = "sans",
+      text_size = 8
+    )
+  ) +
+annotation_scale()
+in_amb_prod
+```
+SE Sulawesi Prod
+```{r}
+in_sula_prod <- ggplot() +
+  geom_sf(data = world, fill = "grey80", color = "white", linewidth = 0.3) +
+  geom_sf(data = ph_regions, fill = "#b2b2b2", color = "#9b9b9b", linewidth = 0.3) + 
+  
+  scale_x_continuous(
+    breaks = seq(90, 140, by = 10), # Where the ticks go
+    labels = label_number(suffix = "°E") # Adds the degree and East suffix
+  ) +
+  # 3. Control the Y-axis (Latitude)
+  scale_y_continuous(
+    breaks = seq(-11.5, 8.5, by = 10),
+    labels = label_number(suffix = "°N")
+  ) +
+  
+  geom_point(data = prod_by_site1, 
+             aes(x = Long, y = Lat, color = prod_by_site1$SiteProd), 
+                 size = 2, alpha = 0.8) +
+  
+  scale_color_gradient(low = "blue", high = "red", 
+                       name = "Productivity") +   
+ 
+   coord_sf(xlim = c(121,124), ylim = c(-4,-6), expand = FALSE) +
+  theme_bw() +  theme(panel.background = element_rect(fill = "white"),
+    panel.border = element_rect(color = "black", fill = NA), 
+    axis.title = element_blank()
+  ) + annotation_north_arrow(
+    location = "tr", 
+    height = unit(1, "cm"),
+    width = unit(.75, "cm"),
+    style = north_arrow_orienteering(
+      fill = c("black", "white"),
+      line_col = "black",
+      text_family = "sans",
+      text_size = 8
+    )
+  ) +
+annotation_scale()
+in_sula_prod
+```
+
+
+#Philippines, Map of HabHet by Site
+```{r}
+ph_site_hab <- ggplot() +
+  geom_sf(data = world, fill = "grey80", color = "white", linewidth = 0.3) +
+  geom_sf(data = ph_regions, fill = "#b2b2b2", color = "#9b9b9b", linewidth = 0.3) + 
+  
+  scale_x_continuous(
+    breaks = seq(115, 130, by = .5), # Where the ticks go
+    labels = label_number(suffix = "°E") # Adds the degree and East suffix
+  ) +
+  # 3. Control the Y-axis (Latitude)
+  scale_y_continuous(
+    breaks = seq(5, 20, by = .5),
+    labels = label_number(suffix = "°N")
+  ) +
+  
+  geom_point(data = prod_by_site1, 
+             aes(x = Long, y = Lat, color = prod_by_site1$Mean), 
+                 size = 2, alpha = 0.8) +
+  
+  scale_color_gradient(low = "blue", high = "red", 
+                       name = "Habitat Heterogeneity") + 
+  
+
+   coord_sf(xlim = c(124, 126), ylim = c(10,11.5), expand = FALSE) +
+  theme_bw() +  theme(panel.background = element_rect(fill = "white"),
+    panel.border = element_rect(color = "black", fill = NA), 
+    axis.title = element_blank()
+  ) + annotation_north_arrow(
+    location = "tr", 
+    height = unit(1, "cm"),
+    width = unit(.75, "cm"),
+    style = north_arrow_orienteering(
+      fill = c("black", "white"),
+      line_col = "black",
+      text_family = "sans",
+      text_size = 8
+    )
+  ) +
+annotation_scale()
+ph_site_hab
+```

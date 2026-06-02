@@ -1,0 +1,87 @@
+---
+title: "Prod_DataVis+Exploration"
+author: "Ben Charo"
+date: "2026-04-20"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+What is the distribution of fish populations across our sites? 
+```{r}
+cooked_fish1|>
+  ggplot(aes(x=SiteCode, color = Country)) + geom_bar()
+
+cooked_fish1|>
+  ggplot(aes(x=SiteCode, color = Country)) + geom_bar()
+```
+Bar chart of site code by country shows that majority of observations that we have are in Indonesia across both graphs. Seems like reduction in species is generally consistent across all sites.
+
+
+Prod Histogram + Prod by Country, Province 
+```{r}
+#Transect productivity histogram 
+prod_by_transect1 |>
+  ggplot(aes(x = TotalProd)) + geom_histogram(color="black", binwidth = 5) + theme_bw()
+
+#Transect productivity histogram, faceting by site code  
+prod_by_transect1 |>
+  ggplot(aes(x = TotalProd)) + geom_histogram(color="black", binwidth = 5) + theme_bw() + facet_wrap(~SiteCode)
+
+#Transect productivity by Country
+prod_by_transect1 |>
+  ggplot(aes(x=TotalProd, fill = Country))  + geom_histogram(color = "black", binwidth = 5) + theme_bw() + labs(x = bquote("Transect Productivitity (g m"^-2*"d"^-1*")"), y = "Transect Count")
+
+#Productivity by Province
+prod_by_transect1 |>
+  ggplot(aes(x=TotalProd, fill = Province))  + geom_histogram(color = "black", binwidth = 5) + theme_bw() + labs(x = bquote("Transect Productivitity (g m"^-2*"d"^-1*")"), y = "Transect Count")
+
+#Productivity by Province by Site
+prod_by_site1 |>
+  ggplot(aes(x=SiteProd, fill = Province))  + geom_histogram(color = "black", binwidth = 5) + theme_bw() + labs(x = bquote("Site  Productivitity (g m"^-2*"d"^-1*")"), y = "Site Count") + scale_y_continuous(breaks = seq(0, 10, by = 1))
+
+#Productivity by Country by Site
+prod_by_site1 |>
+  ggplot(aes(x=SiteProd, fill = Country))  + geom_histogram(color = "black", binwidth = 5) + theme_bw() + labs(x = bquote("Site  Productivitity (g m"^-2*"d"^-1*")"), y = "Site Count") + scale_y_continuous(breaks = seq(0, 10, by = 1))
+```
+Kruskal wallace tests show that there are meaningful country-specific differences in productivity, what about province differences? 
+```{r}
+kruskal.test(TotalProd ~ Province, data = prod_by_transect1) 
+```
+We see strong province-level differences and sites generally appear to follow these trends when faceting (note: f/u by color coding by country?). Since we don't really have enough data to include site as a random variable and there are significant diffs by province, we can go with that re: modeling. 
+
+
+
+
+
+Site Biodiversity by Country
+```{r}
+prod_by_site1 |>
+  ggplot(aes(x=Shannon, fill = Country))  + geom_histogram(color = "black", binwidth = .2) + theme_bw() + labs(x = bquote("Site Biodiversity [ADJUST UNITS] (g m"^-2*"d"^-1*")"), y = "Site Count")
+```
+
+Transect Productivity by Country  
+```{r}
+prod_by_transect1 |>
+  ggplot(aes(x=Shannon, fill = Country))  + geom_histogram(color = "black", binwidth = .2) + theme_bw() + labs(x = bquote("Site Biodiversity [ADJUST UNITS] (g m"^-2*"d"^-1*")"), y = "Transect Count")
+```
+
+Boxplot for province-wide diffs in productivity for individual fish/transects
+```{r}
+datagr1 |>
+  ggplot(aes(x=Country, y = Prod)) + geom_boxplot(aes(fill = Province), outlier.shape = NA) + theme_bw() + coord_cartesian(ylim = c(0,1))
+
+prod_by_transect1 |>
+  ggplot(aes(x=Country, y = TotalProd)) + geom_boxplot(aes(fill = Province), outlier.shape = NA) + theme_bw() + geom_signif(
+    comparisons = list(
+      c("Maluku", "Southeast Sulawesi"),
+      c("Eastern Samar", "Southern Leyte")
+    ),
+    map_signif_level = TRUE,
+    test = "wilcox.test",
+    step_increase = 0.1)
+```
+
+

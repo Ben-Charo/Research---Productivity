@@ -1,0 +1,665 @@
+---
+title: "Data_prep"
+author: "Ben Charo"
+date: "2026-03-31"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+#Load relevant packages and datasets
+```{r}
+library(tidyverse)
+library(rfishprod)
+library(readxl)
+library(lme4)
+library(ggResidpanel)
+library(performance)
+library(DHARMa)
+library(glmmTMB)
+library(effects)
+library(vegan)
+library(ggsignif) #install
+raw_fish <- read_csv("raw/raw_fish.csv")
+sst <- read_csv("raw/MUR_SST.csv") #this is the JPL 2002-2024 averages 
+habhet <- read_xlsx("raw/HabHet_200m.xlsx")
+pressure <- read_csv("raw/Andrello_raw_ClimateReefs.csv")
+pressure <- pressure[-1,]
+```
+
+Rename Columns to Match Db; fix dietary categories to match db; make sst data consistent 
+```{r}
+cooked_fish <- raw_fish |>
+  rename(MaxSizeTL = Max.Length..cm., Size = Size_cm_checked, a = Biomass.Constant.A, b = Biomass.Constant.B, Diet = Trophic.Group, Species = Name)
+
+cooked_fish <- cooked_fish |>
+  mutate(Diet = case_match(Diet,
+    "omnivore"          ~ "Omnivr",
+    "herbivore-macroalgae"         ~ "HerMac",  # or HerMac depending on type
+    "planktivore"       ~ "Plktiv",
+    "invertivore-mobile"       ~ "InvMob",
+    "invertivore-sessile" ~ "InvSes",
+    "piscivore"         ~ "FisCep",
+    "herbivore-detritivore" ~ "HerDet",
+    .default = Diet  # leaves anything unmatched unchanged
+  ))
+
+cooked_fish <- cooked_fish |>
+  mutate(Observer = case_match(Observer, "MRDeocadez" ~ "MDeocadez", .default = Observer))
+
+cooked_fish <- cooked_fish |>
+  filter(!is.na(MaxSizeTL)) #There are some fish that do not have max size, should revisit! 
+
+MUR <- sst |>
+  rename(SiteCode = siteid, sstmean = mean_sst)
+```
+
+Testing whether observer bias may exist by comparing sizes across sites that have multiple transects from different obs.  
+```{r}
+table(cooked_fish$Observer, cooked_fish$Country) #shows that Paradela is all Phil. and Beger is all Indo (and constitues majority of obs) but Deocadez is split acorss Indo and Phil 
+
+multi_observer_sites <- cooked_fish |>
+  group_by(Site) |>
+  filter(n_distinct(Observer) > 1) #|>
+  # group_by(SiteTra) |>
+  # filter(n_distinct(Observer) == 1) |>
+  # ungroup()
+
+multi_observer_transects <- cooked_fish |>
+  group_by(SiteTra) |>
+  summarise(n_observers = n_distinct(Observer)) |>
+  count(n_observers) #This code shows that there are a fairly large number of unique transects that include more than one observer. 
+  
+
+n_distinct(multi_observer_sites$SiteTra) #94 transects are left in the dataset, but Maria only did three of these. 
+
+multi_observer_sites |>
+  group_by(Observer) |>
+  summarise(NTransects = n_distinct(SiteTra)) #Enough transects per observer that this makes sense 
+
+kruskal.test(Size ~ Observer, data = multi_observer_sites)  
+
+# no_maria <- multi_observer_sites |>
+  # filter(Observer == "Mae Paradela" | Observer == "MDeocadez")
+
+
+# wilcox.test(Size ~ Observer, data = no_maria)
+```
+Test shows significant diff so bias may be present, need to account for observer in models --> start with transect level modeling (vs. site). Note: histogram shows non-normality 
+
+Add position from db and sst from MUR_SST to all species (note: we leave position out because some fish do not have)
+```{r}
+cooked_fish1 <- cooked_fish |> 
+  left_join(
+    MUR |> 
+      select(SiteCode, sstmean),
+    by = "SiteCode"
+  ) #RF05 is present in the fish data and RF06 is present in the temp data, assuming they are the same?  
+
+
+cooked_fish1$Diet <- NA 
+cooked_fish1$Method <- NA
+cooked_fish1$Position <- NA
+
+
+cooked_fish1$Diet <- as.vector(cooked_fish1$Diet)
+cooked_fish1$Method <- as.vector(cooked_fish1$Method)
+cooked_fish1$Position <- as.vector(cooked_fish1$Position)
+
+cooked_fish1 <- cooked_fish1[,c("Species", "MaxSizeTL", "Diet", "Position", "sstmean", "Method", "Size", "a", "b", "Number", "Country", "Province", "Site", "SiteCode", "SiteTra", "Date", "Observer", "Family")]
+
+cooked_fish1 <- cooked_fish1 |> #expands all rows for which Number >1 so that mortality is eventually calculated per individual fish
+  uncount(Number) 
+```
+Note: Removing NAs created by fish species that do not have position listed in db reduces size of dataset from ~32,000 observations to just 8,000. 
+
+
+
+Apply tidytrait function and convert to dataframe, we're now ready for productivity calcs   
+```{r}
+cooked_fish1 <- as.data.frame(cooked_fish1) 
+cooked_fish_tidy <- tidytrait(cooked_fish1,db) 
+```
+
+Questions to answer going forward:
+-What fish species should be included in our dataset? Are all truly fisheries relevant? 
+-What are the fish species we've lost? Are they significant in fisheries? 
+
+
+
+# Productivity Calculations (note: set to 1000 when issue with Diet/Position is solved)
+```{r}
+fmod <- formula(~sstmean + MaxSizeTL) #Note: have taken out diet, method, and position  
+
+#Calculate Kmax and store predicted values in datagr
+datagr <- predKmax(cooked_fish_tidy, #our dataframe for which predictions will be made
+                   dataset = db, #our reference dataset
+                   fmod = fmod, #our formula, which models kmax as a function of fmod (see above)
+                   niter = 1000, #number of xgboost models run for bootstrap procedure 
+                   return = 'pred',
+                   verbose = 0,
+                   print_every = 0
+                   )
+
+datagr1 <- datagr$pred
+
+#predict instantaneous mortality rate 
+datagr1$Md <- with (datagr1, 
+                   predM (Lmeas = Size, #predM predicts natural mortality rate
+                          Lmax = MaxSizeTL, #vector of fish maximum species lengths 
+                          Kmax = Kmax, #vector of fish kmax (output by predKmax)
+                          method = 'Gislason'))
+
+#Note: there are ~376 fish for which Kmax is less than 0, which means NANs for mortality (takes log kmax at some point)
+
+#Applying schocastic mortality
+datagr1$mortality = rfishprod::applyMstoch(datagr1$Md,t=1)
+datagr1 <- datagr1[,-c(3,4,6)]
+datagr1 <- na.omit(datagr1) #removes NANs (see above)
+
+#Calculate somatic growth after one day. 
+datagr1$somagrowth <- with(datagr1, somaGain(a = a,
+                      b = b, #a and b are length-weight parameters input into the VBGM. 
+                      t = 1,
+                      Lmeas = Size,
+                      Lmax = MaxSizeTL,
+                      Kmax = Kmax))
+
+#Calculating turnover 
+datagr1 <- datagr1 |>
+    mutate(Biom = a*(Size^b),
+    Prod = ifelse(mortality == T, somagrowth,0)) #adjust so Biom is W and Somagrowth...
+
+#Prev. version, retaining just in case:
+#datagr1 <- datagr1 |>
+#    mutate(W = a*(Size^b),
+#    Biom = (W*Number),
+#    Prod = ifelse(mortality == T, (somagrowth * Number),0)) 
+```
+
+# Calculating Site-Level Productivity by adding all values per transect and then taking the mean for each site's transects
+```{r}
+prod_by_transect <- datagr1 |>
+  group_by(Country, Site, SiteCode, Province, Date, SiteTra) |> #see below, add obs back in to list here if desired...
+  summarise(TotalProd = sum(Prod, na.rm = TRUE)) #Weirdly, there are transects that have identical codes for which multiple observers provided data. For now, I'm not grouping by observer, but this will eliminate the possibility of modeling prod by observer in the future. 
+
+prod_by_site <- prod_by_transect |>   
+  group_by(Country, Site, SiteCode, Province, Date) |>
+  summarise(SiteProd = mean(TotalProd, na.rm = TRUE))
+
+colnames(habhet)[15] <- "Mean"
+
+#Adding site prod for mapping
+prod_by_site1 <- prod_by_site |>
+  left_join(
+    habhet |>
+      select(Mean, SiteCode, Lat, Long),
+    by = "SiteCode"
+  )
+
+```
+# Adding productivity to HabHet
+```{r}
+prod_by_transect1 <- prod_by_transect |>
+  left_join(
+    habhet |>
+      select(SiteCode, Mean, Lat, Long),
+    by = "SiteCode"
+  )
+```
+Does productivity differ meaningfully between provinces within country? Across countries?
+```{r}
+wilcox.test(TotalProd ~ Country, data = prod_by_transect1) #highly significant difference  
+wilcox.test(Prod ~ Country, data = datagr1) #significant, p = .2543, W = 1360491872
+
+indo_prod <- datagr1 |>
+  filter(Country == "Indonesia")
+
+ph_prod <- datagr1 |>
+  filter(Country == "Philippines")
+
+wilcox.test(Prod~Province, data = indo_prod) #highly significant, p <.0001, W = 718027462
+wilcox.test(Prod~Province, data = ph_prod) #highly significant, p <.0001, W = 126183045
+
+#There are significant differences between countries and between provinces within country at the level of individual fish productivity 
+
+#Tests at the transect level
+indo_transects <- prod_by_transect1 |>
+  filter(Country == "Indonesia")
+
+ph_transects <- prod_by_transect1 |>
+  filter(Country == "Philippines")
+
+shapiro.test(indo_transects$TotalProd) # p<.05, reject null hypothesis of normality
+shapiro.test(ph_transects$TotalProd) # p<.05, reject null hypothesis of normality 
+
+wilcox.test(TotalProd ~ Province, data = indo_transects) #significant diff between provinces, W = 2799, p = .01515
+wilcox.test(TotalProd ~ Province, data = ph_transects) #significant diff between provinces, W = 2262, p = .02529
+
+#As above, significant diffs across transects 
+```
+# Does adding Diet/Position to our modeling approach make a meaningful difference in productivity calculations? 
+Compiling dataset of fish for which we have position information available 
+```{r}
+db_deduped <- db |>
+  distinct(Species, .keep_all = TRUE)
+
+cooked_fish2 <- cooked_fish |>
+  left_join(
+    db_deduped |>
+      select(Species, Position),
+    by = "Species"
+  )
+
+cooked_fish2 <- cooked_fish2 |> 
+  left_join(
+    MUR |> 
+      select(SiteCode, sstmean),
+    by = "SiteCode"
+  )
+
+cooked_fish2 <-na.omit(cooked_fish2)
+cooked_fish2 <- cooked_fish2 |>
+  uncount(Number)
+
+cooked_fish2$Method <- NA
+
+cooked_fish2 <- as.data.frame(cooked_fish2) 
+cooked_fish_tidy2 <- tidytrait(cooked_fish2,db) 
+```
+
+Calculating four different productivity values for all fish (all permutations of Diet/Position):
+Note to self: I really need to make a function that runs all of this for me. 
+```{r}
+fmod1 <- formula(~sstmean + MaxSizeTL + Diet + Position) #Note: have taken out diet, method, and position  
+fmod2 <- formula(~sstmean + MaxSizeTL + Diet)
+fmod3 <- formula(~sstmean + MaxSizeTL + Position)
+fmod4 <- formula(~sstmean + MaxSizeTL)
+
+
+
+#Calculate Kmax and store predicted values in datagr for each fmod 
+datagr2 <- predKmax(cooked_fish_tidy2, #our dataframe for which predictions will be made
+                   dataset = db, #our reference dataset
+                   fmod = fmod1, #our formula, which models kmax as a function of fmod (see above)
+                   niter = 1000, #number of xgboost models run for bootstrap procedure 
+                   return = 'pred',
+                   verbose = 0,
+                   print_every = 0
+                   )
+
+datagr3 <- datagr2$pred
+
+#predict instantaneous mortality rate 
+datagr3$Md <- with (datagr3, 
+                   predM (Lmeas = Size, #predM predicts natural mortality rate
+                          Lmax = MaxSizeTL, #vector of fish maximum species lengths 
+                          Kmax = Kmax, #vector of fish kmax (output by predKmax)
+                          method = 'Gislason'))
+
+#Note: there are ~376 fish for which Kmax is less than 0, which means NANs for mortality (takes log kmax at some point)
+
+#Applying schocastic mortality
+datagr3$mortality = rfishprod::applyMstoch(datagr3$Md,t=1)
+datagr3 <- datagr3[,-c(31)]
+datagr3 <- na.omit(datagr3) #removes NANs (see above)
+
+#Calculate somatic growth after one day. 
+datagr3$somagrowth <- with(datagr3, somaGain(a = a,
+                      b = b, #a and b are length-weight parameters input into the VBGM. 
+                      t = 1,
+                      Lmeas = Size,
+                      Lmax = MaxSizeTL,
+                      Kmax = Kmax))
+
+
+datagr3 <- datagr3 |>
+    mutate(Biom = a*(Size^b),
+    Prod1 = ifelse(mortality == T, somagrowth,0)) #adjust so Biom is W and Somagrowth...
+
+
+
+
+
+
+
+#Now for fmod4
+#Calculate Kmax and store predicted values in datagr for each fmod 
+datagr10 <- predKmax(cooked_fish_tidy2, #our dataframe for which predictions will be made
+                   dataset = db, #our reference dataset
+                   fmod = fmod4, #our formula, which models kmax as a function of fmod (see above)
+                   niter = 1000, #number of xgboost models run for bootstrap procedure 
+                   return = 'pred',
+                   verbose = 0,
+                   print_every = 0
+                   )
+
+datagr11 <- datagr10$pred
+
+#predict instantaneous mortality rate 
+datagr11$Md <- with (datagr11, 
+                   predM (Lmeas = Size, #predM predicts natural mortality rate
+                          Lmax = MaxSizeTL, #vector of fish maximum species lengths 
+                          Kmax = Kmax, #vector of fish kmax (output by predKmax)
+                          method = 'Gislason'))
+
+#Note: there are ~376 fish for which Kmax is less than 0, which means NANs for mortality (takes log kmax at some point)
+
+#Applying schocastic mortality
+datagr11$mortality = rfishprod::applyMstoch(datagr11$Md,t=1)
+datagr11 <- datagr11[,-c(31)]
+datagr11 <- na.omit(datagr11) #removes NANs (see above)
+
+#Calculate somatic growth after one day. 
+datagr11$somagrowth <- with(datagr11, somaGain(a = a,
+                      b = b, #a and b are length-weight parameters input into the VBGM. 
+                      t = 1,
+                      Lmeas = Size,
+                      Lmax = MaxSizeTL,
+                      Kmax = Kmax))
+
+
+datagr11 <- datagr11 |>
+    mutate(Biom = a*(Size^b),
+    Prod2 = ifelse(mortality == T, somagrowth,0)) #adjust so Biom is W and Somagrowth...
+
+```
+
+Haven't yet figured out productivity comparisons but do kmax values meaningfully differ across formulas? 
+```{r}
+shapiro.test(sample(datagr3$Kmax,5000)) #deviates from normality
+wilcox.test(datagr3$Kmax, datagr11$kmax) #this is significant, but paired test is arguably more accurate
+wilcox.test(datagr3$Kmax, datagr11$Kmax, paired = TRUE) #Highly significant difference, so it's worth looking at prod values
+```
+
+
+
+Calculating/Adding Shannon's Diversity 
+```{r}
+#Calculate Shannon's Diversity by Site
+# Step 1: Summarise counts by site and species
+site_species <- datagr1 %>%
+  group_by(SiteCode, Species) %>%
+  summarise(TotalCount = sum(Number, na.rm = TRUE), .groups = "drop")
+
+# Step 2: Pivot to wide format (site x species matrix)
+site_species_wide <- site_species %>%
+  pivot_wider(names_from = Species, 
+              values_from = TotalCount, 
+              values_fill = 0)  # fill absences with 0
+
+# Step 3: Calculate Shannon diversity
+# Remove the SiteCode column before passing to diversity()
+shannon <- diversity(site_species_wide %>% select(-SiteCode), 
+                     index = "shannon")
+
+# Step 4: Add back to a site-level dataframe
+shannon_by_site <- site_species_wide %>%
+  select(SiteCode) %>%
+  mutate(Shannon = shannon)
+
+prod_by_site1 <- prod_by_site1 %>%
+  left_join(shannon_by_site, by = "SiteCode")
+
+
+#Is Diversity meaningfully different by country?
+indo_sites <- prod_by_site1 |>
+  filter(Country == "Indonesia") 
+
+
+ph_site <- prod_by_site1 |>
+  filter(Country == "Philippines")
+
+shapiro.test(prod_by_site1$Shannon) #data deviates significantly from normality
+shapiro.test(prod_by_transect1$Shannon) #data deviates even more significantly from normality 
+
+wilcox.test(prod_by_transect1$TotalProd~prod_by_transect1$Country) #Shows significant difference between two countries, but is this the right test to use? 
+
+wilcox.test(prod_by_transect1$Shannon~prod_by_transect1$Country) #Shows significant difference between two countries, but is this the right test to use? 
+
+wilcox.test(habhet$Mean~habhet$Country)
+
+median(indo_sites$Mean)
+median(ph_site$Mean)
+
+
+median(indo_sites$SiteProd) #56.34367
+mean(indo_sites$SiteProd) #59.67
+median(ph_site$SiteProd) #19.4469 
+mean(ph_site$SiteProd)
+
+median(indo_sites$Shannon)
+median(ph_site$Shannon)
+
+```
+
+Because these histograms show right skew (mean = 42.08, median is 25.63) and log shows approximately bell shaped, lognormal or gamma distribution are likely appropriate to start with. AI tells me that lognormal is more flexible for some reason? Revisit this to make sure I understand why/what's going on with this decision process.  
+
+
+Gamma model! 
+```{r}
+glm_prod_gamma <- glmmTMB(TotalProd~Mean + (1|SiteCode) + (1|Observer), data = prod_by_transect1, family = Gamma(link="log"))
+summary(glm_prod_gamma)
+r2(glm_prod_gamma)
+```
+
+Lognormal model
+```{r}
+glm_log <- glmmTMB(TotalProd~Mean + (1|SiteCode) + (1|Observer), data = prod_by_transect1, family = lognormal(link="log"))
+```
+
+Comparing the two models with AIC
+```{r}
+AIC(glm_log, glm_prod_gamma)
+```
+AIC indicates that gamma model is a better fit (AIC value of 2860.487 for glm_log and 2836.930 for glm_prod_gamma). 
+
+```{r}
+sim_resid <- simulateResiduals(glm_prod_gamma)
+plot(sim_resid)  
+testDispersion(sim_resid)
+testOutliers(sim_resid)
+#testSpatialAutocorrelation(sim_resid,
+                       #    x = prod_by_transect1$Longitude,
+                        #   y = prod_by_transect1$Latitude)
+```
+Dispersion test is not significant (which suggests that changing families may not be necessary and the fit is good enough). Outlier test is also not significant and QQ plot looks good. Based on these findings, we can conclude that neither outliers nor over/under dispersion are causing significant model deviation. Given that the QQ plot looks relatively good and other tests are not significant, I am opting to proceed. 
+
+
+
+Comparing my model with a null model plus random effects: 
+```{r}
+glm_null <- glmmTMB(TotalProd~1 + (1|SiteCode) + (1|Observer), data = prod_by_transect1, family = Gamma(link="log"))
+AIC(glm_null, glm_prod_gamma)
+```
+The AIC comparison shows a difference of just over 2, which is right at the edge of a meaningful difference. Random effects therefore account for a substantial amount of variation. This idea is supported by the model summary, which shows .89 of variance accounted for by site. 
+
+Effects Plot
+```{r}
+eff <- allEffects(glm_prod_gamma)
+plot(eff)
+plot(eff, xlab = "Habitat Heterogeneity Score", ylab = bquote("Transect Productivitity (g m"^-2*"d"^-1*")"), main  = NULL)
+```
+Habitat heterogeneity has a positive effect on total productivity.  
+
+
+Plotting the glm:
+```{r}
+prod_by_transect1 |> 
+  ggplot(aes(x=Mean, y= TotalProd)) + geom_point() + geom_smooth(method="glmm", se= FALSE, fullrange = TRUE, method.args = list(family = Gamma(link = "log"))) + theme_bw()
+```
+
+# Shannon by Transect 
+```{r}
+#Calculate Shannon's Diversity by Site
+# Step 1: Summarise counts by site and species
+transect_species <- datagr1 |>
+  group_by(SiteTra, Species) |>
+  summarise(TotalCount = sum(Number, na.rm = TRUE), .groups = "drop")
+
+# Step 2: Pivot to wide format (site x species matrix)
+transect_species_wide <- transect_species %>%
+  pivot_wider(names_from = Species, 
+              values_from = TotalCount, 
+              values_fill = 0)  # fill absences with 0
+
+# Step 3: Calculate Shannon diversity
+# Remove the SiteCode column before passing to diversity()
+shannon <- diversity(transect_species_wide %>% select(-SiteTra), 
+                     index = "shannon")
+
+# Step 4: Add back to a site-level dataframe
+shannon_by_transect <- transect_species_wide %>%
+  select(SiteTra) %>%
+  mutate(Shannon = shannon)
+
+prod_by_transect1 <- prod_by_transect1 %>%
+  left_join(shannon_by_transect, by = "SiteTra")
+
+```
+
+
+Biodiversity vs. Productivity
+```{r}
+glm_biodiversity_gaus <- glmmTMB(TotalProd~Shannon + (1|Observer), data = prod_by_transect1, family = gaussian(link= "identity")) #can't combine 60 models with only 4 datapoints, could play with sitecode differences --> look for collapsible patterns (are sites similar in ecoregions, by country, etc. --> is there a diff between site codes), Consider histograms/boxplots by site code to look for patterns. Fixed effects allows for interpretability. 
+
+
+
+plot(TotalProd~Shannon, data = prod_by_transect1)
+summary(glm_biodiversity_gaus)
+
+glm_biodiversity_gamma <- glmmTMB(TotalProd~Shannon + (1|SiteCode) + (1|Observer), data = prod_by_transect1, family = Gamma(link="log"))
+
+
+glm_biodiversity_log <- glmmTMB(TotalProd~Shannon + (1|SiteCode) + (1|Observer), data = prod_by_transect1, family = lognormal(link="log"))
+
+AIC(glm_biodiversity_gaus, glm_biodiversity_gamma, glm_biodiversity_log, glm_null) #Null model is best by 2 AIC points here, gamma model is close second. 
+
+sim_resid <- simulateResiduals(glm_biodiversity_gamma)
+plot(sim_resid)  
+
+testDispersion(sim_resid)
+testOutliers(sim_resid)
+```
+
+Biodiversity vs. HabHet 
+```{r}
+prod_by_transect1 <- prod_by_transect1 |>
+  left_join(
+    habhet |>
+      select(Mean, SiteCode),
+    by = "SiteCode"
+  )
+
+prod_by_transect1 <- prod_by_transect1[-13]
+hist(prod_by_transect1$Shannon)
+
+glm_biohab_gaus <- glmmTMB(Shannon~Mean.x + (1|SiteCode) + (1|Observer), data = prod_by_transect1, family = skewnormal(link="identity")) #Seems like gamma, gaussian are not great fits --> how to proceed... 
+
+sim_resid <- simulateResiduals(glm_biohab_gaus)
+plot(sim_resid)
+
+#glm_biohab_gamma <- glmmTMB(Shannon~Mean.x + (1|SiteCode) + (1|Observer), data = prod_by_transect1, family = Gamma(link="log"))
+
+
+#glm_biohab_log <- glmmTMB(Shannon~Mean.x + (1|SiteCode) + (1|Observer), data = prod_by_transect1, family = lognormal(link="log"))
+
+#AIC(glm_biodiversity_gamma, glm_biodiversity_log, glm_null) #Null model is best by 2 AIC points here, gamma model is close second. 
+
+#sim_resid <- simulateResiduals(glm_biodiversity_gamma)
+#plot(sim_resid)  
+
+#testDispersion(sim_resid)
+#testOutliers(sim_resid) 
+```
+Graphing pressure
+```{r}
+pressure <- pressure |>
+  rename(Fishing = 'Fishing (percentile)')
+
+pressure <- na.omit(pressure)
+
+pressure$Fishing <- as.numeric(pressure$Fishing)
+  
+
+pressure |>
+  ggplot(aes(x=Fishing, fill = Country))  + geom_histogram(color = "black", binwidth = .01) + theme_bw() + labs(x = bquote("Site Pressure"), y = "Site Count")
+```
+
+
+Models that include Province as a random var. 
+Note: move all models to a different R file 
+```{r}
+glm_prod_gamma2 <- glmmTMB(TotalProd~Mean + (1|Province) + (1|Observer), data = prod_by_transect1, family = Gamma(link="log"))
+summary(glm_prod_gamma2)
+```
+
+Lognormal model
+```{r}
+glm_log2 <- glmmTMB(TotalProd~Mean + (1|Province) + (1|Observer), data = prod_by_transect1, family = lognormal(link="log"))
+summary(glm_log2)
+```
+
+Null Model
+```{r}
+glm_null2 <- glmmTMB(TotalProd~1 + (1|Province) + (1|Observer), data = prod_by_transect1, family = Gamma(link="log"))
+```
+
+
+Comparing the two models with AIC
+```{r}
+AIC(glm_prod_gamma2, glm_null2) #null is better! 
+```
+
+Next steps (as of 4/20): 
+-Get SST value for missing site and include it 
+-Create four productivity values: one using neither diet/position, one using diet, one using position, one using diet and position --> could run these on dataset for which all of these exist (using db-deduped)  
+-Compare productivity values with and without diet as a predictor of KMax --> test should be pairwise (probably Wilcox?) --> could do via individual data entry
+-Compare productivity values with/without position (individual level)
+
+
+
+
+Save Objects To Avoid loss between work sessions
+```{r}
+saveRDS(datagr1, "datagr1.rds") #this is currently the initial version that does not involve uncounting fish
+saveRDS(datagr1, "datagr2.rds") #This version is the big dataset
+
+saveRDS(prod_by_transect1, "prod_by_transect1.rds")
+saveRDS(prod_by_site1, "prod_by_site1.rds")
+
+#Edit section below to read in vars 
+prod_by_transect1 <- readRDS("prod_by_transect1.rds")
+prod_by_site1 <- readRDS("prod_by_site1.rds")
+datagr1 <- readRDS("datagr1.rds")
+
+```
+
+
+
+```{r}
+library(lme4)
+library(MASS)
+# Get the Gamma shape parameter
+shape <- getME(glm_prod_gamma, "glmer.nb.theta")  
+# or for glmer with Gamma:
+shape <- gamma.shape(glm_prod_gamma)  # from MASS
+
+# Residual variance (latent scale approximation)
+resid_var <- trigamma(shape)
+
+# Total variance
+total_var <- 0.8901 + 0.2800 + resid_var
+
+# VPC for each random effect
+vpc_site     <- 0.8901 / total_var
+vpc_observer <- 0.2800 / total_var
+vpc_residual <- resid_var / total_var
+```
+
+
+
+
+
+
