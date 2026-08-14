@@ -4,10 +4,10 @@ author: "Ben Charo"
 date: "2026-03-31"
 output: word_document
 ---
-Testing 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 ```
+
 #Load relevant packages and datasets
 ```{r}
 library(tidyverse)
@@ -21,7 +21,7 @@ library(glmmTMB)
 library(effects)
 library(vegan)
 library(ggsignif) #install
-raw_fish <- read_csv("raw/raw_fish.csv")
+raw_fish <- read_csv("raw/CR_fishdata_FC_20260224.csv")
 sst <- read_csv("raw/MUR_SST.csv") #this is the JPL 2002-2024 averages 
 habhet <- read_xlsx("raw/HabHet_200m.xlsx")
 pressure <- read_csv("raw/Andrello_raw_ClimateReefs.csv")
@@ -32,6 +32,8 @@ Rename Columns to Match Db; fix dietary categories to match db; make sst data co
 ```{r}
 cooked_fish <- raw_fish |>
   rename(MaxSizeTL = Max.Length..cm., Size = Size_cm_checked, a = Biomass.Constant.A, b = Biomass.Constant.B, Diet = Trophic.Group, Species = Name)
+
+#Note: using size_cm_checked (there are 2070 of these in the original raw fish dataset and 5414 when uncounting)
 
 cooked_fish <- cooked_fish |>
   mutate(Diet = case_match(Diet,
@@ -49,7 +51,7 @@ cooked_fish <- cooked_fish |>
   mutate(Observer = case_match(Observer, "MRDeocadez" ~ "MDeocadez", .default = Observer))
 
 cooked_fish <- cooked_fish |>
-  filter(!is.na(MaxSizeTL)) #There are some fish that do not have max size, should revisit! 
+  filter(!is.na(MaxSizeTL)) #fish without max size appear to all be identified at genus level (max size not avail)
 
 MUR <- sst |>
   rename(SiteCode = siteid, sstmean = mean_sst)
@@ -88,7 +90,7 @@ kruskal.test(Size ~ Observer, data = multi_observer_sites)
 ```
 Test shows significant diff so bias may be present, need to account for observer in models --> start with transect level modeling (vs. site). Note: histogram shows non-normality 
 
-Add position from db and sst from MUR_SST to all species (note: we leave position out because some fish do not have)
+Add sst from MUR_SST to all species (note: we leave position out because many fish do not have)
 ```{r}
 cooked_fish1 <- cooked_fish |> 
   left_join(
@@ -114,8 +116,6 @@ cooked_fish1 <- cooked_fish1 |> #expands all rows for which Number >1 so that mo
 ```
 Note: Removing NAs created by fish species that do not have position listed in db reduces size of dataset from ~32,000 observations to just 8,000. 
 
-
-
 Apply tidytrait function and convert to dataframe, we're now ready for productivity calcs   
 ```{r}
 cooked_fish1 <- as.data.frame(cooked_fish1) 
@@ -131,6 +131,9 @@ Questions to answer going forward:
 # Productivity Calculations (note: set to 1000 when issue with Diet/Position is solved)
 ```{r}
 fmod <- formula(~sstmean + MaxSizeTL) #Note: have taken out diet, method, and position  
+
+datagr <- calc_prod(fmod, cooked_fish1, 10) 
+
 
 #Calculate Kmax and store predicted values in datagr
 datagr <- predKmax(cooked_fish_tidy, #our dataframe for which predictions will be made
@@ -151,7 +154,7 @@ datagr1$Md <- with (datagr1,
                           Kmax = Kmax, #vector of fish kmax (output by predKmax)
                           method = 'Gislason'))
 
-#Note: there are ~376 fish for which Kmax is less than 0, which means NANs for mortality (takes log kmax at some point)
+#Note: there are 2047 fish for which Kmax is less than 0, which means NANs for mortality (takes log kmax at some point)
 
 #Applying schocastic mortality
 datagr1$mortality = rfishprod::applyMstoch(datagr1$Md,t=1)
